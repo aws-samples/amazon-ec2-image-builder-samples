@@ -1,0 +1,902 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+AWSTemplateFormatVersion: 2010-09-09
+
+Description: >
+  EC2 Image Builder build workflow that customizes an AMI on a volume attached
+  to a worker instance, without booting the image.
+
+Parameters:
+  Architecture:
+    Type: String
+    Default: x86_64
+    AllowedValues:
+      - x86_64
+      - arm64
+    Description: >-
+      Architecture of the output image. Switches the worker pool's AMI and
+      instance type, the recipe's parent image, and the registered boot mode
+      together. A chroot runs the image's binaries on the worker's CPU, so the
+      two must match.
+
+  PoolSize:
+    Type: Number
+    Default: 1
+    AllowedValues: [1, 2, 3, 4]
+    Description: >-
+      Worker instances kept running and ready. Set this to the number of
+      builds you run at the same time.
+
+  CapacityWaitTimeoutSeconds:
+    Type: Number
+    Default: 600
+    MinValue: 0
+    MaxValue: 3600
+    Description: >-
+      How long a build waits for a ready worker when the pool is empty. With 0,
+      the build fails right away.
+
+  TargetVolumeSizeGiB:
+    Type: Number
+    Default: 0
+    MinValue: 0
+    MaxValue: 1024
+    Description: >-
+      Root volume size of the output AMI. 0 keeps the parent AMI's snapshot
+      size. A larger value grows the root partition and filesystem before your
+      components run.
+
+  EncryptTargetVolume:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+    Description: >-
+      Encrypt the target volume, and so the output AMI, with the account's
+      default EBS key, or with KmsKeyArn if set.
+
+  KmsKeyArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[a-zA-Z0-9-]+$'
+    Description: >-
+      Optional ARN of a customer managed KMS key for the target volume and the
+      output AMI. Requires EncryptTargetVolume=true. The worker and execution
+      roles get permission to use this key through EC2.
+
+Rules:
+  KmsKeyNeedsEncryption:
+    RuleCondition: !Not [!Equals [!Ref KmsKeyArn, '']]
+    Assertions:
+      - Assert: !Equals [!Ref EncryptTargetVolume, 'true']
+        AssertDescription: KmsKeyArn requires EncryptTargetVolume=true.
+
+Conditions:
+  IsArm64: !Equals [!Ref Architecture, arm64]
+  HasKmsKey: !Not [!Equals [!Ref KmsKeyArn, '']]
+
+Mappings:
+  # Twice PoolSize, so replacements launch before the old instance ends.
+  PoolMaxSize:
+    '1': {MaxSize: 2}
+    '2': {MaxSize: 4}
+    '3': {MaxSize: 6}
+    '4': {MaxSize: 8}
+
+Resources:
+  # The workflow's RunCommand steps make their EBS calls with this role. Each
+  # worker can touch only the target volumes it created, on worker instances.
+  WorkerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - ec2.amazonaws.com
+            Action:
+              - sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore'
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/EC2InstanceProfileForImageBuilder'
+      Policies:
+        - PolicyName: TargetVolume
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Describe
+                Effect: Allow
+                Action:
+                  - ec2:DescribeImages
+                  - ec2:DescribeSnapshots
+                  - ec2:DescribeVolumes
+                Resource: '*'
+              # The source snapshot belongs to the parent AMI's owner, so it
+              # can't be scoped; the new volume is tagged with the worker's ARN.
+              - Sid: CreateTargetVolume
+                Effect: Allow
+                Action: ec2:CreateVolume
+                Resource: !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:volume/*'
+                Condition:
+                  StringEquals:
+                    'aws:RequestTag/chroot-build': target
+                    'aws:RequestTag/chroot-build-worker': '${ec2:SourceInstanceARN}'
+              - Sid: CreateVolumeFromParentSnapshot
+                Effect: Allow
+                Action: ec2:CreateVolume
+                Resource: !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}::snapshot/*'
+              - Sid: TagOnCreate
+                Effect: Allow
+                Action: ec2:CreateTags
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:volume/*'
+                  - !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}::snapshot/*'
+                Condition:
+                  StringEquals:
+                    'ec2:CreateAction':
+                      - CreateVolume
+                      - CreateSnapshot
+              # ModifyInstanceAttribute sets DeleteOnTermination on the
+              # attached volume, and is authorized against the volume too.
+              - Sid: UseOwnTargetVolume
+                Effect: Allow
+                Action:
+                  - ec2:AttachVolume
+                  - ec2:DetachVolume
+                  - ec2:DeleteVolume
+                  - ec2:CreateSnapshot
+                  - ec2:ModifyInstanceAttribute
+                Resource: !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:volume/*'
+                Condition:
+                  StringEquals:
+                    'ec2:ResourceTag/chroot-build': target
+                    'ec2:ResourceTag/chroot-build-worker': '${ec2:SourceInstanceARN}'
+              - Sid: CreateOutputSnapshot
+                Effect: Allow
+                Action: ec2:CreateSnapshot
+                Resource: !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}::snapshot/*'
+                Condition:
+                  StringEquals:
+                    'aws:RequestTag/chroot-build': output
+        # Without this, CreateVolume fails on the customer managed key.
+        - !If
+          - HasKmsKey
+          - PolicyName: KmsKeyThroughEc2
+            PolicyDocument:
+              Version: '2012-10-17'
+              Statement:
+                - Effect: Allow
+                  Action:
+                    - kms:Decrypt
+                    - kms:DescribeKey
+                    - kms:GenerateDataKeyWithoutPlaintext
+                    - kms:ReEncrypt*
+                  Resource: !Ref KmsKeyArn
+                  Condition:
+                    StringEquals:
+                      'kms:ViaService': !Sub 'ec2.${AWS::Region}.${AWS::URLSuffix}'
+                - Effect: Allow
+                  Action: kms:CreateGrant
+                  Resource: !Ref KmsKeyArn
+                  Condition:
+                    StringEquals:
+                      'kms:ViaService': !Sub 'ec2.${AWS::Region}.${AWS::URLSuffix}'
+                    Bool:
+                      'kms:GrantIsForAWSResource': true
+          - !Ref AWS::NoValue
+
+  WorkerInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+        - !Ref WorkerRole
+
+  # Separate from WorkerRole because it references the instance profile. Only
+  # instances running with that profile, so not other pipelines' instances.
+  WorkerAttachToWorkerPolicy:
+    Type: AWS::IAM::RolePolicy
+    Properties:
+      RoleName: !Ref WorkerRole
+      PolicyName: AttachToWorker
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action:
+              - ec2:AttachVolume
+              - ec2:DetachVolume
+              - ec2:ModifyInstanceAttribute
+            Resource: !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*'
+            Condition:
+              StringEquals:
+                'ec2:InstanceProfile': !GetAtt WorkerInstanceProfile.Arn
+
+  # The test instance boots the output AMI and needs no EBS permissions.
+  TestInstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - ec2.amazonaws.com
+            Action:
+              - sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore'
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/EC2InstanceProfileForImageBuilder'
+
+  TestInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+        - !Ref TestInstanceRole
+
+  # Nitro instance types only: the workflow finds the target volume by its
+  # NVMe serial number.
+  WorkerLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: chroot-build-worker
+      LaunchTemplateData:
+        ImageId: !Sub
+          - 'resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-${Arch}'
+          - Arch: !If [IsArm64, arm64, x86_64]
+        InstanceType: !If [IsArm64, t4g.medium, t3.medium]
+        IamInstanceProfile:
+          Arn: !GetAtt WorkerInstanceProfile.Arn
+        MetadataOptions:
+          HttpTokens: required
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs:
+              VolumeSize: 30
+              VolumeType: gp3
+              Encrypted: true
+              DeleteOnTermination: true
+
+  WorkerPool:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    DependsOn: WorkerAttachToWorkerPolicy
+    UpdatePolicy:
+      AutoScalingRollingUpdate:
+        MinInstancesInService: !Ref PoolSize
+        MaxBatchSize: !Ref PoolSize
+    Properties:
+      AutoScalingGroupName: chroot-build-worker-pool
+      LaunchTemplate:
+        LaunchTemplateId: !Ref WorkerLaunchTemplate
+        Version: !GetAtt WorkerLaunchTemplate.LatestVersionNumber
+      # Image Builder detaches without lowering desired capacity, so the
+      # group backfills.
+      MinSize: !Ref PoolSize
+      MaxSize: !FindInMap [PoolMaxSize, !Ref PoolSize, MaxSize]
+      DesiredCapacity: !Ref PoolSize
+      # Keeps idle workers patched. The output image doesn't depend on the
+      # worker's AMI.
+      MaxInstanceLifetime: 604800
+      InstanceMaintenancePolicy:
+        MinHealthyPercentage: 100
+        MaxHealthyPercentage: 200
+      AvailabilityZones:
+        - !Select [0, !GetAZs '']
+        - !Select [1, !GetAZs '']
+
+  ExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - imagebuilder.amazonaws.com
+            Action:
+              - sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/EC2ImageBuilderExecutionPolicy'
+      Policies:
+        # Without these, LaunchWorker can't take an instance from the pool.
+        - PolicyName: ParentInstanceFromPool
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: TagInstanceInPool
+                Effect: Allow
+                Action:
+                  - ec2:CreateTags
+                  - ec2:DeleteTags
+                Resource: !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*'
+                Condition:
+                  StringEquals:
+                    'ec2:ResourceTag/aws:autoscaling:groupName': !Ref WorkerPool
+              - Sid: DescribePool
+                Effect: Allow
+                Action: autoscaling:DescribeAutoScalingGroups
+                Resource: '*'
+              - Sid: DetachFromPool
+                Effect: Allow
+                Action: autoscaling:DetachInstances
+                Resource: !Sub 'arn:${AWS::Partition}:autoscaling:${AWS::Region}:${AWS::AccountId}:autoScalingGroup:*:autoScalingGroupName/${WorkerPool}'
+        # Without this, the test stage can't launch the AMI encrypted with the key.
+        - !If
+          - HasKmsKey
+          - PolicyName: KmsKeyThroughEc2
+            PolicyDocument:
+              Version: '2012-10-17'
+              Statement:
+                - Effect: Allow
+                  Action:
+                    - kms:Decrypt
+                    - kms:DescribeKey
+                    - kms:GenerateDataKeyWithoutPlaintext
+                    - kms:ReEncrypt*
+                  Resource: !Ref KmsKeyArn
+                  Condition:
+                    StringEquals:
+                      'kms:ViaService': !Sub 'ec2.${AWS::Region}.${AWS::URLSuffix}'
+                - Effect: Allow
+                  Action: kms:CreateGrant
+                  Resource: !Ref KmsKeyArn
+                  Condition:
+                    StringEquals:
+                      'kms:ViaService': !Sub 'ec2.${AWS::Region}.${AWS::URLSuffix}'
+                    Bool:
+                      'kms:GrantIsForAWSResource': true
+          - !Ref AWS::NoValue
+
+  BuildLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName: /aws/imagebuilder/chroot-build
+      RetentionInDays: 30
+
+  PipelineLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName: /aws/imagebuilder/pipeline/chroot-build
+      RetentionInDays: 30
+
+  # Runs AWSTOE inside a chroot on the target volume, so the components it
+  # runs use the image's own dnf, rpm, and systemctl.
+  RunComponentsOnVolumeComponent:
+    Type: AWS::ImageBuilder::Component
+    Properties:
+      Name: run-components-on-volume
+      Version: 1.0.0
+      Platform: Linux
+      Data: |
+        name: run-components-on-volume
+        description: Runs AWSTOE components on the target volume through chroot.
+        schemaVersion: 1.0
+        parameters:
+          - components:
+              type: string
+              description: Comma-separated component ARNs or S3 URIs, without spaces.
+          - phases:
+              type: string
+              default: build,validate
+              description: AWSTOE phases to run on the target volume.
+        phases:
+          - name: build
+            steps:
+              # The parameter values reach the script as files, never as shell text.
+              - name: WriteInputs
+                action: CreateFile
+                inputs:
+                  - path: /var/lib/chroot-build/components
+                    content: "{{ components }}"
+                    overwrite: true
+                  - path: /var/lib/chroot-build/phases
+                    content: "{{ phases }}"
+                    overwrite: true
+              - name: RunComponentsOnVolume
+                action: ExecuteBash
+                inputs:
+                  commands:
+                    - |
+                      set -euo pipefail
+                      source /var/lib/chroot-build/target.env
+                      TOE_DIR=/var/tmp/chroot-build
+                      COMPONENTS=$(cat /var/lib/chroot-build/components)
+                      PHASES=$(cat /var/lib/chroot-build/phases)
+                      [[ "$COMPONENTS" =~ ^[A-Za-z0-9:/._,+=@-]+$ ]] || { echo "Invalid components value" >&2; exit 1; }
+                      [[ "$PHASES" =~ ^[a-z,]+$ ]] || { echo "Invalid phases value" >&2; exit 1; }
+                      # A clean environment, so the worker's variables don't
+                      # leak into the image's tools.
+                      chroot "$TARGET_ROOT" /usr/bin/env -i \
+                        PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+                        HOME=/root LANG=C.UTF-8 AWS_REGION="$REGION" \
+                        "$TOE_DIR/awstoe" run \
+                          --documents "$COMPONENTS" \
+                          --phases "$PHASES" \
+                          --log-directory "$TOE_DIR/logs"
+
+  # Demo customization. Runs on the target volume, where systemctl enable
+  # works because it only creates symlinks.
+  SampleAppComponent:
+    Type: AWS::ImageBuilder::Component
+    Properties:
+      Name: chroot-build-sample-app
+      Version: 1.0.0
+      Platform: Linux
+      Data: |
+        name: chroot-build-sample-app
+        description: Installs and enables nginx and records build info.
+        schemaVersion: 1.0
+        phases:
+          - name: build
+            steps:
+              - name: InstallNginx
+                action: ExecuteBash
+                inputs:
+                  commands:
+                    - dnf install -y -q nginx
+                    - systemctl enable nginx
+                    - date -u '+Built on an attached volume on %Y-%m-%dT%H:%M:%SZ' > /etc/chroot-build-info
+          - name: validate
+            steps:
+              - name: CheckInstalled
+                action: ExecuteBash
+                inputs:
+                  commands:
+                    - rpm -q nginx
+                    - test -L /etc/systemd/system/multi-user.target.wants/nginx.service
+
+  # Runs on the test instance, the first boot of the output AMI.
+  VerifyImageComponent:
+    Type: AWS::ImageBuilder::Component
+    Properties:
+      Name: chroot-build-verify-image
+      Version: 1.0.0
+      Platform: Linux
+      Data: |
+        name: chroot-build-verify-image
+        description: Verifies the image boots, starts nginx, has Java, and generated its own SSH host keys.
+        schemaVersion: 1.0
+        phases:
+          - name: test
+            steps:
+              - name: VerifyBuildInfo
+                action: ExecuteBash
+                inputs:
+                  commands:
+                    - test -s /etc/chroot-build-info
+                    - cat /etc/chroot-build-info
+              - name: VerifyServiceStarted
+                action: ExecuteBash
+                inputs:
+                  commands:
+                    - systemctl is-active --quiet nginx
+                    - curl -fsS -o /dev/null http://localhost/
+              - name: VerifyJava
+                action: ExecuteBash
+                inputs:
+                  commands:
+                    - java -version
+              - name: VerifyFreshHostKeys
+                action: ExecuteBash
+                inputs:
+                  commands:
+                    - find /etc/ssh -name 'ssh_host_*_key' -newer /etc/chroot-build-info | grep -q .
+
+  # The parent image is the image being customized. Only the
+  # run-components-on-volume component and the test component go in the
+  # recipe; components listed directly would run on the worker instead.
+  ImageRecipe:
+    Type: AWS::ImageBuilder::ImageRecipe
+    Properties:
+      Name: chroot-build
+      Version: 1.0.x
+      ParentImage: !Sub
+        - 'arn:${AWS::Partition}:imagebuilder:${AWS::Region}:aws:image/${ImageName}/x.x.x'
+        - ImageName: !If [IsArm64, amazon-linux-2023-arm64, amazon-linux-2023-x86]
+      Components:
+        - ComponentArn: !GetAtt RunComponentsOnVolumeComponent.LatestVersion.Arn
+          Parameters:
+            - Name: components
+              Value:
+                - !Join
+                  - ','
+                  - - !Sub 'arn:${AWS::Partition}:imagebuilder:${AWS::Region}:aws:component/amazon-corretto-21-headless/x.x.x'
+                    - !Ref SampleAppComponent
+        - ComponentArn: !GetAtt VerifyImageComponent.LatestVersion.Arn
+
+  InfrastructureConfiguration:
+    Type: AWS::ImageBuilder::InfrastructureConfiguration
+    Properties:
+      Name: chroot-build
+      # Profile and instance type apply to the test instance; the worker
+      # keeps the launch template's.
+      InstanceProfileName: !Ref TestInstanceProfile
+      InstanceTypes:
+        - !If [IsArm64, t4g.medium, t3.medium]
+      InstanceMetadataOptions:
+        HttpTokens: required
+      ParentInstance:
+        AutoScalingGroup:
+          Name: !Ref WorkerPool
+          CapacityWaitTimeoutSeconds: !Ref CapacityWaitTimeoutSeconds
+      TerminateInstanceOnCompletion: true
+
+  BuildWorkflow:
+    Type: AWS::ImageBuilder::Workflow
+    Properties:
+      Name: chroot-build
+      Version: 1.0.0
+      Type: BUILD
+      Data: |
+        name: chroot-build
+        description: Customizes the parent AMI on a target volume attached to a worker instance and registers the output AMI from its snapshot.
+        schemaVersion: 1.0
+
+        parameters:
+          - name: architecture
+            type: string
+            default: x86_64
+            description: Must match the parent AMI.
+          - name: bootMode
+            type: string
+            default: uefi-preferred
+            description: Must match the parent AMI.
+          - name: rootDeviceName
+            type: string
+            default: /dev/xvda
+            description: Root device of the parent and output AMIs.
+          - name: volumeSizeGiB
+            type: integer
+            default: 0
+            description: 0 keeps the parent snapshot's size.
+          - name: encrypted
+            type: boolean
+            default: true
+            description: Encrypt the target volume and output AMI.
+          - name: kmsKeyId
+            type: string
+            default: ""
+            description: Optional KMS key. Empty uses the default EBS key.
+
+        steps:
+          - name: LaunchWorker
+            action: LaunchInstance
+            onFailure: Abort
+            inputs:
+              waitFor: ssmAgent
+
+          - name: AttachTargetVolume
+            action: RunCommand
+            onFailure: Abort
+            inputs:
+              instanceId.$: "$.stepOutputs.LaunchWorker.instanceId"
+              documentName: AWS-RunShellScript
+              parameters:
+                commands:
+                  - |
+                    #!/bin/bash
+                    set -euo pipefail
+                    STATE_DIR=/var/lib/chroot-build
+                    TARGET_ROOT=/mnt/chroot-target
+                    fail() { echo "$*" >&2; exit 1; }
+                    # Read as data and validated, never run as shell.
+                    { read -r PARENT_AMI; read -r IMAGE_ARN; read -r ARCH; read -r BOOT_MODE; read -r ROOT_DEVICE; read -r SIZE_GIB; read -r ENCRYPTED; read -r KMS_KEY_ID; } <<'END_OF_PARAMETERS'
+                    {{ $.imagebuilder.imageId }}
+                    {{ $.imagebuilder.imageArn }}
+                    {{ $.parameters.architecture }}
+                    {{ $.parameters.bootMode }}
+                    {{ $.parameters.rootDeviceName }}
+                    {{ $.parameters.volumeSizeGiB }}
+                    {{ $.parameters.encrypted }}
+                    {{ $.parameters.kmsKeyId }}
+                    END_OF_PARAMETERS
+                    case "$ARCH" in x86_64|arm64) ;; *) fail "Unsupported architecture '$ARCH'" ;; esac
+                    case "$BOOT_MODE" in legacy-bios|uefi|uefi-preferred) ;; *) fail "Unsupported boot mode '$BOOT_MODE'" ;; esac
+                    case "${ENCRYPTED,,}" in true|false) ;; *) fail "Invalid encrypted value '$ENCRYPTED'" ;; esac
+                    [[ "$ROOT_DEVICE" =~ ^/dev/[a-z0-9]+$ ]] || fail "Invalid root device name '$ROOT_DEVICE'"
+                    [[ "$SIZE_GIB" =~ ^[0-9]+$ ]] || fail "Invalid volume size '$SIZE_GIB'"
+                    [[ "$KMS_KEY_ID" =~ ^[A-Za-z0-9:/_-]*$ ]] || fail "Invalid KMS key '$KMS_KEY_ID'"
+                    TOKEN=$(curl -sfX PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 300')
+                    imds() { curl -sfH "X-aws-ec2-metadata-token: $TOKEN" "http://169.254.169.254/latest/$1"; }
+                    INSTANCE_ID=$(imds meta-data/instance-id)
+                    AZ=$(imds meta-data/placement/availability-zone)
+                    REGION=$(imds meta-data/placement/region)
+                    DOMAIN=$(imds meta-data/services/domain)
+                    PARTITION=$(imds meta-data/services/partition)
+                    ACCOUNT_ID=$(imds dynamic/instance-identity/document | sed -n 's/.*"accountId" *: *"\([0-9]*\)".*/\1/p')
+                    WORKER_ARN="arn:$PARTITION:ec2:$REGION:$ACCOUNT_ID:instance/$INSTANCE_ID"
+                    export AWS_DEFAULT_REGION=$REGION
+                    if mountpoint -q "$TARGET_ROOT"; then fail "A previous build's target volume is still mounted on this worker."; fi
+                    rm -rf "$STATE_DIR"
+                    mkdir -p "$STATE_DIR"
+                    read -r PARENT_ARCH PARENT_BOOT PARENT_ROOT PARENT_SNAPSHOT <<<"$(aws ec2 describe-images --image-ids "$PARENT_AMI" --query "Images[0].[Architecture,BootMode,RootDeviceName,BlockDeviceMappings[?DeviceName=='$ROOT_DEVICE'].Ebs.SnapshotId|[0]]" --output text)"
+                    # No boot mode means legacy BIOS on x86_64, UEFI on arm64.
+                    if [ "$PARENT_BOOT" = None ]; then
+                      if [ "$PARENT_ARCH" = arm64 ]; then PARENT_BOOT=uefi; else PARENT_BOOT=legacy-bios; fi
+                    fi
+                    if [ "$PARENT_ARCH" != "$ARCH" ] || [ "$PARENT_ROOT" != "$ROOT_DEVICE" ] || [ "$PARENT_BOOT" != "$BOOT_MODE" ]; then
+                      fail "Parent AMI $PARENT_AMI is $PARENT_ARCH/$PARENT_BOOT/$PARENT_ROOT, but the workflow registers $ARCH/$BOOT_MODE/$ROOT_DEVICE. Fix the workflow parameters."
+                    fi
+                    echo "Parent AMI $PARENT_AMI, root snapshot $PARENT_SNAPSHOT"
+                    VOLUME_ARGS=()
+                    if [ "$SIZE_GIB" -gt 0 ]; then VOLUME_ARGS+=(--size "$SIZE_GIB"); fi
+                    if [ "${ENCRYPTED,,}" = true ]; then
+                      VOLUME_ARGS+=(--encrypted)
+                      if [ -n "$KMS_KEY_ID" ]; then VOLUME_ARGS+=(--kms-key-id "$KMS_KEY_ID"); fi
+                    fi
+                    VOLUME_ID=$(aws ec2 create-volume --availability-zone "$AZ" --snapshot-id "$PARENT_SNAPSHOT" --volume-type gp3 "${VOLUME_ARGS[@]}" \
+                      --tag-specifications "ResourceType=volume,Tags=[{Key=chroot-build,Value=target},{Key=chroot-build-worker,Value=$WORKER_ARN},{Key=CreatedBy,Value=EC2 Image Builder},{Key=Ec2ImageBuilderArn,Value=$IMAGE_ARN}]" \
+                      --query VolumeId --output text)
+                    echo "Created target volume $VOLUME_ID in $AZ"
+                    aws ec2 wait volume-available --volume-ids "$VOLUME_ID"
+                    aws ec2 attach-volume --volume-id "$VOLUME_ID" --instance-id "$INSTANCE_ID" --device /dev/sdf >/dev/null
+                    aws ec2 wait volume-in-use --volume-ids "$VOLUME_ID"
+                    # A failed build's volume then goes away with the worker.
+                    aws ec2 modify-instance-attribute --instance-id "$INSTANCE_ID" --block-device-mappings '[{"DeviceName":"/dev/sdf","Ebs":{"DeleteOnTermination":true}}]'
+                    # Found by NVMe serial, since device names aren't stable.
+                    LINK="/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_${VOLUME_ID/-/}"
+                    for _ in $(seq 60); do [ -e "$LINK" ] && break; sleep 2; done
+                    [ -e "$LINK" ] || fail "$VOLUME_ID didn't appear as an NVMe device. Is the worker a Nitro instance type?"
+                    DEVICE=$(readlink -f "$LINK")
+                    printf 'VOLUME_ID=%s\nDEVICE=%s\nTARGET_ROOT=%s\nREGION=%s\nDOMAIN=%s\nIMAGE_ARN=%s\nSIZE_GIB=%s\n' \
+                      "$VOLUME_ID" "$DEVICE" "$TARGET_ROOT" "$REGION" "$DOMAIN" "$IMAGE_ARN" "$SIZE_GIB" > "$STATE_DIR/target.env"
+                    echo "Attached $VOLUME_ID as $DEVICE"
+
+          - name: PrepareChroot
+            action: RunCommand
+            onFailure: Abort
+            inputs:
+              instanceId.$: "$.stepOutputs.LaunchWorker.instanceId"
+              documentName: AWS-RunShellScript
+              parameters:
+                commands:
+                  - |
+                    #!/bin/bash
+                    set -euo pipefail
+                    STATE_DIR=/var/lib/chroot-build
+                    TOE_DIR=/var/tmp/chroot-build
+                    source "$STATE_DIR/target.env"
+                    udevadm settle
+                    # nouuid: XFS refuses a second filesystem with the worker's root UUID.
+                    mount_part() {
+                      local opts=${3:-rw}
+                      if [ "$(lsblk -lno FSTYPE "$1")" = xfs ]; then opts+=,nouuid; fi
+                      mkdir -p "$2"
+                      mount -o "$opts" "$1" "$2"
+                    }
+                    # The root is the one partition whose own fstab mounts it at /.
+                    ROOTS=()
+                    for PART in $(lsblk -lnpo NAME,FSTYPE "$DEVICE" | awk '$2=="xfs" || $2=="ext4" {print $1}'); do
+                      mount_part "$PART" "$TARGET_ROOT" ro
+                      SPEC=$(awk '$1 !~ /^#/ && $2=="/" {print $1; exit}' "$TARGET_ROOT/etc/fstab" 2>/dev/null || true)
+                      umount "$TARGET_ROOT"
+                      case "$SPEC" in
+                        "") continue ;;
+                        UUID=*|LABEL=*|PARTUUID=*) [ "$(lsblk -lno "${SPEC%%=*}" "$PART")" = "${SPEC#*=}" ] || continue ;;
+                      esac
+                      ROOTS+=("$PART")
+                    done
+                    if [ "${#ROOTS[@]}" -ne 1 ]; then echo "Expected one root partition on $DEVICE, found ${#ROOTS[@]}: ${ROOTS[*]}" >&2; exit 1; fi
+                    ROOT_PART=${ROOTS[0]}
+                    ROOT_FS=$(lsblk -lno FSTYPE "$ROOT_PART")
+                    # growpart exits 1 when the partition already fills the volume.
+                    # Until udev re-reads the partitions, lsblk reports no FSTYPE.
+                    if [ "$SIZE_GIB" -gt 0 ]; then
+                      growpart "$DEVICE" "$(cat "/sys/class/block/$(basename "$ROOT_PART")/partition")" || [ $? -eq 1 ]
+                      udevadm settle
+                    fi
+                    mount_part "$ROOT_PART" "$TARGET_ROOT"
+                    if [ "$SIZE_GIB" -gt 0 ]; then
+                      if [ "$ROOT_FS" = xfs ]; then xfs_growfs "$TARGET_ROOT"; else resize2fs "$ROOT_PART"; fi
+                    fi
+                    grep -vE '^[[:space:]]*(#|$)' "$TARGET_ROOT/etc/fstab" | while read -r SPEC MOUNT_POINT _; do
+                      case "$MOUNT_POINT" in /) continue ;; /*) ;; *) continue ;; esac
+                      case "$SPEC" in UUID=*) KEY=UUID ;; PARTUUID=*) KEY=PARTUUID ;; LABEL=*) KEY=LABEL ;; *) continue ;; esac
+                      PART=$(lsblk -lnpo "NAME,$KEY" "$DEVICE" | awk -v v="${SPEC#*=}" '$2==v {print $1}')
+                      if [ -n "$PART" ]; then mount_part "$PART" "$TARGET_ROOT$MOUNT_POINT"; fi
+                    done
+                    for DIR in dev dev/pts proc sys; do mkdir -p "$TARGET_ROOT/$DIR"; mount --bind "/$DIR" "$TARGET_ROOT/$DIR"; done
+                    # Borrowed for the build; SealTarget restores the image's copies.
+                    mkdir -p "$STATE_DIR/saved"
+                    for FILE in etc/resolv.conf etc/dnf/vars/awsregion etc/machine-id; do
+                      if [ -e "$TARGET_ROOT/$FILE" ] || [ -L "$TARGET_ROOT/$FILE" ]; then
+                        mkdir -p "$STATE_DIR/saved/$(dirname "$FILE")"
+                        cp -a "$TARGET_ROOT/$FILE" "$STATE_DIR/saved/$FILE"
+                      fi
+                    done
+                    rm -f "$TARGET_ROOT/etc/resolv.conf"
+                    cp -L /etc/resolv.conf "$TARGET_ROOT/etc/resolv.conf"
+                    if [ -d "$TARGET_ROOT/etc/dnf/vars" ]; then echo "$REGION" > "$TARGET_ROOT/etc/dnf/vars/awsregion"; fi
+                    case "$(uname -m)" in x86_64) TOE_ARCH=amd64 ;; aarch64) TOE_ARCH=arm64 ;; *) echo "Unsupported architecture $(uname -m)" >&2; exit 1 ;; esac
+                    mkdir -p "$TARGET_ROOT$TOE_DIR/logs"
+                    TOE_URL="https://awstoe-$REGION.s3.$REGION.$DOMAIN/latest"
+                    curl -fsSLo "$TARGET_ROOT$TOE_DIR/awstoe" "$TOE_URL/linux/$TOE_ARCH/awstoe"
+                    curl -fsSLo "$STATE_DIR/awstoe.sig" "$TOE_URL/linux/$TOE_ARCH/awstoe.sig"
+                    curl -fsSLo "$STATE_DIR/awstoe.gpg" "$TOE_URL/assets/awstoe.gpg"
+                    GNUPGHOME=$(mktemp -d)
+                    export GNUPGHOME
+                    trap 'rm -rf "$GNUPGHOME"' EXIT
+                    # gnupg2-minimal has no gpg-agent, which a plain --import tries to start.
+                    gpg --batch --quiet --no-autostart --import "$STATE_DIR/awstoe.gpg"
+                    SIG_STATUS=$(gpg --batch --status-fd 1 --verify "$STATE_DIR/awstoe.sig" "$TARGET_ROOT$TOE_DIR/awstoe" 2>/dev/null) || true
+                    # Anchored to the status keyword: a key's user ID can't fake the match.
+                    if ! grep -qE '^\[GNUPG:\] VALIDSIG F6DDE01C869FD63915E55742DEBDC156F5AEBC52 ' <<<"$SIG_STATUS"; then
+                      echo "AWSTOE signature check failed" >&2
+                      exit 1
+                    fi
+                    chmod 0755 "$TARGET_ROOT$TOE_DIR/awstoe"
+                    test -x "$TARGET_ROOT/bin/sh"
+                    findmnt -R "$TARGET_ROOT" -o TARGET,SOURCE,FSTYPE
+
+          - name: ApplyComponents
+            action: ExecuteComponents
+            onFailure: Abort
+            inputs:
+              instanceId.$: "$.stepOutputs.LaunchWorker.instanceId"
+
+          - name: SealTarget
+            action: RunCommand
+            onFailure: Abort
+            inputs:
+              instanceId.$: "$.stepOutputs.LaunchWorker.instanceId"
+              documentName: AWS-RunShellScript
+              parameters:
+                commands:
+                  - |
+                    #!/bin/bash
+                    set -euo pipefail
+                    STATE_DIR=/var/lib/chroot-build
+                    source "$STATE_DIR/target.env"
+                    export AWS_DEFAULT_REGION=$REGION
+                    rm -rf "$TARGET_ROOT/var/tmp/chroot-build"
+                    chroot "$TARGET_ROOT" /bin/sh -c 'if command -v dnf >/dev/null; then dnf clean all -q; fi'
+                    # Stop anything the components left running before restoring files.
+                    for PROC in /proc/[0-9]*; do
+                      if [ "$(readlink "$PROC/root" 2>/dev/null)" = "$TARGET_ROOT" ]; then kill -9 "${PROC#/proc/}" 2>/dev/null || true; fi
+                    done
+                    rm -f "$TARGET_ROOT"/etc/ssh/ssh_host_* "$TARGET_ROOT/etc/resolv.conf" "$TARGET_ROOT/etc/dnf/vars/awsregion" "$TARGET_ROOT/etc/machine-id"
+                    (cd "$STATE_DIR/saved" && find . \( -type f -o -type l \) -print0 | while IFS= read -r -d '' FILE; do cp -a "$FILE" "$TARGET_ROOT/${FILE#./}"; done)
+                    rm -rf "$STATE_DIR/saved"
+                    sync
+                    # Not lazy: the snapshot must not start with writes in flight.
+                    umount -R "$TARGET_ROOT"
+                    aws ec2 detach-volume --volume-id "$VOLUME_ID" >/dev/null
+                    aws ec2 wait volume-available --volume-ids "$VOLUME_ID"
+                    echo "Sealed and detached $VOLUME_ID"
+
+          # BakeImage reads this step's output, so it prints only the snapshot ID.
+          - name: SnapshotTarget
+            action: RunCommand
+            onFailure: Abort
+            inputs:
+              instanceId.$: "$.stepOutputs.LaunchWorker.instanceId"
+              documentName: AWS-RunShellScript
+              parameters:
+                commands:
+                  - |
+                    #!/bin/bash
+                    set -euo pipefail
+                    source /var/lib/chroot-build/target.env
+                    export AWS_DEFAULT_REGION=$REGION
+                    SNAPSHOT_ID=$(aws ec2 create-snapshot --volume-id "$VOLUME_ID" --description "Built on an attached volume for $IMAGE_ARN" \
+                      --tag-specifications "ResourceType=snapshot,Tags=[{Key=chroot-build,Value=output},{Key=CreatedBy,Value=EC2 Image Builder},{Key=Ec2ImageBuilderArn,Value=$IMAGE_ARN},{Key=BuiltWith,Value=chroot}]" \
+                      --query SnapshotId --output text)
+                    # The CLI waiter gives up after 10 minutes, which a large first snapshot can exceed.
+                    while :; do
+                      case "$(aws ec2 describe-snapshots --snapshot-ids "$SNAPSHOT_ID" --query 'Snapshots[0].State' --output text)" in
+                        completed) break ;;
+                        error) echo "Snapshot $SNAPSHOT_ID failed" >&2; exit 1 ;;
+                      esac
+                      sleep 10
+                    done
+                    echo "$SNAPSHOT_ID"
+                # Room for a large first snapshot; the document's default is one hour.
+                executionTimeout:
+                  - '10800'
+
+          - name: DeleteTargetVolume
+            action: RunCommand
+            onFailure: Abort
+            inputs:
+              instanceId.$: "$.stepOutputs.LaunchWorker.instanceId"
+              documentName: AWS-RunShellScript
+              parameters:
+                commands:
+                  - |
+                    #!/bin/bash
+                    set -euo pipefail
+                    source /var/lib/chroot-build/target.env
+                    aws ec2 delete-volume --region "$REGION" --volume-id "$VOLUME_ID"
+                    echo "Deleted $VOLUME_ID"
+
+          - name: BakeImage
+            action: RegisterImage
+            onFailure: Abort
+            inputs:
+              architecture.$: "$.parameters.architecture"
+              bootMode.$: "$.parameters.bootMode"
+              rootDeviceName.$: "$.parameters.rootDeviceName"
+              virtualizationType: hvm
+              enaSupport: true
+              imdsSupport: v2.0
+              # Copies the snapshot's CreatedBy tag, which the managed policy needs.
+              includeSnapshotTags: true
+              description: "Built on an attached volume for {{ $.imagebuilder.imageArn }}"
+              blockDeviceMapping:
+                - DeviceName: "{{ $.parameters.rootDeviceName }}"
+                  Ebs:
+                    SnapshotId: "{{ $.stepOutputs.SnapshotTarget.output[0] }}"
+                    VolumeType: gp3
+
+          - name: TerminateWorker
+            action: TerminateInstance
+            onFailure: Continue
+            if:
+              booleanEquals: true
+              value: "$.imagebuilder.terminateInstanceOnCompletion"
+            inputs:
+              instanceId.$: "$.stepOutputs.LaunchWorker.instanceId"
+
+        outputs:
+          - name: ImageId
+            value: "$.stepOutputs.BakeImage.imageId"
+
+  ImagePipeline:
+    Type: AWS::ImageBuilder::ImagePipeline
+    Properties:
+      Name: chroot-build
+      Description: Builds an AMI on a volume attached to a worker instance from an Auto Scaling group.
+      ImageRecipeArn: !Ref ImageRecipe
+      InfrastructureConfigurationArn: !Ref InfrastructureConfiguration
+      ExecutionRole: !GetAtt ExecutionRole.Arn
+      # Enhanced metadata is collected on the build instance, which here is
+      # the worker, not the image.
+      EnhancedImageMetadataEnabled: false
+      LoggingConfiguration:
+        ImageLogGroupName: !Ref BuildLogGroup
+        PipelineLogGroupName: !Ref PipelineLogGroup
+      # Setting Workflows replaces the defaults: the chroot build, then the
+      # managed test workflow, which boots the output AMI.
+      Workflows:
+        - WorkflowArn: !GetAtt BuildWorkflow.Arn
+          Parameters:
+            - Name: architecture
+              Value:
+                - !Ref Architecture
+            - Name: bootMode
+              Value:
+                # The AL2023 x86_64 AMI boots uefi-preferred; arm64 is UEFI only.
+                - !If [IsArm64, uefi, uefi-preferred]
+            - Name: rootDeviceName
+              Value:
+                - /dev/xvda
+            - Name: volumeSizeGiB
+              Value:
+                - !Ref TargetVolumeSizeGiB
+            - Name: encrypted
+              Value:
+                - !Ref EncryptTargetVolume
+            - !If
+              - HasKmsKey
+              - Name: kmsKeyId
+                Value:
+                  - !Ref KmsKeyArn
+              - !Ref AWS::NoValue
+        - WorkflowArn: !Sub 'arn:${AWS::Partition}:imagebuilder:${AWS::Region}:aws:workflow/test/test-image/x.x.x'
+
+Outputs:
+  ImagePipelineArn:
+    Description: Start a build with 'aws imagebuilder start-image-pipeline-execution'.
+    Value: !Ref ImagePipeline
+  BuildWorkflowArn:
+    Description: The chroot build workflow, for use in your own pipelines.
+    Value: !GetAtt BuildWorkflow.Arn
+  RunComponentsOnVolumeComponentArn:
+    Description: The component that runs your components on the target volume, for your own recipes.
+    Value: !GetAtt RunComponentsOnVolumeComponent.LatestVersion.Arn
