@@ -1,0 +1,137 @@
+<svg viewBox="0 0 720 952" width="720" height="952" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="chroot-build-workflow-github-light-title chroot-build-workflow-github-light-desc">
+  <title id="chroot-build-workflow-github-light-title">Chroot build workflow in EC2 Image Builder</title>
+  <desc id="chroot-build-workflow-github-light-desc">Workflow steps take a worker instance from an Auto Scaling group, attach and mount a target volume made from the parent image, run your components on it through chroot, snapshot it, delete it, and register the snapshot as the output AMI.</desc>
+  <defs>
+    <marker id="chroot-build-workflow-github-light-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#59636e"/></marker>
+    <marker id="chroot-build-workflow-github-light-arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#0969da"/></marker>
+  </defs>
+  <rect x="0.5" y="0.5" width="719" height="951" rx="6" fill="#ffffff" stroke="#d1d9e0"/>
+  <text x="105" y="36" fill="#59636e" font-size="9" font-weight="600" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" text-anchor="middle" letter-spacing="0.06em">IMAGE BUILDER</text>
+  <text x="275" y="36" fill="#59636e" font-size="9" font-weight="600" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" text-anchor="middle" letter-spacing="0.06em">WORKER INSTANCE</text>
+  <text x="445" y="36" fill="#59636e" font-size="9" font-weight="600" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" text-anchor="middle" letter-spacing="0.06em">TARGET VOLUME</text>
+  <text x="615" y="36" fill="#59636e" font-size="9" font-weight="600" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" text-anchor="middle" letter-spacing="0.06em">EC2 AND EBS</text>
+  <line x1="190" y1="52" x2="190" y2="824" stroke="#d1d9e0" stroke-width="1"/>
+  <line x1="360" y1="52" x2="360" y2="824" stroke="#d1d9e0" stroke-width="1"/>
+  <line x1="530" y1="52" x2="530" y2="824" stroke="#d1d9e0" stroke-width="1"/>
+  <line x1="20" y1="52" x2="700" y2="52" stroke="#d1d9e0" stroke-width="1"/>
+  <path d="M175,104 H267 Q275,104 275,112 V166" fill="none" stroke="#59636e" stroke-width="1.2" marker-end="url(#chroot-build-workflow-github-light-arrow)"/>
+  <rect x="209.0" y="84" width="24" height="12" rx="2" fill="#ffffff"/>
+  <text x="221" y="93" fill="#59636e" font-size="8" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle" letter-spacing="0.06em">SSM</text>
+  <path d="M345,200 H543" fill="none" stroke="#0969da" stroke-width="1.2" marker-end="url(#chroot-build-workflow-github-light-arrow-link)"/>
+  <rect x="408.0" y="180" width="74" height="12" rx="2" fill="#ffffff"/>
+  <text x="445" y="189" fill="#59636e" font-size="8" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle" letter-spacing="0.06em">CREATE/ATTACH</text>
+  <path d="M275,232 V262" fill="none" stroke="#59636e" stroke-width="1.2" marker-end="url(#chroot-build-workflow-github-light-arrow)"/>
+  <path d="M345,296 H373" fill="none" stroke="#59636e" stroke-width="1.2" marker-end="url(#chroot-build-workflow-github-light-arrow)"/>
+  <path d="M615,232 V288 Q615,296 607,296 H517" fill="none" stroke="#59636e" stroke-width="1.2" marker-end="url(#chroot-build-workflow-github-light-arrow)"/>
+  <path d="M275,328 V368 Q275,376 267,376 H177" fill="none" stroke="#59636e" stroke-width="1.2" marker-end="url(#chroot-build-workflow-github-light-arrow)"/>
+  <path d="M175,400 H373" fill="none" stroke="#59636e" stroke-width="1.2" marker-end="url(#chroot-build-workflow-github-light-arrow)"/>
+  <rect x="278.0" y="380" width="24" height="12" rx="2" fill="#ffffff"/>
+  <text x="290" y="389" fill="#59636e" font-size="8" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle" letter-spacing="0.06em">SSM</text>
+  <path d="M445,360 V330" fill="none" stroke="#59636e" stroke-width="1.2" marker-end="url(#chroot-build-workflow-github-light-arrow)"/>
+  <rect x="425.5" y="339" width="39" height="12" rx="2" fill="#ffffff"/>
+  <text x="445" y="348" fill="#59636e" font-size="8" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle" letter-spacing="0.06em">CHROOT</text>
+  <path d="M105,424 V480 Q105,488 113,488 H203" fill="none" stroke="#59636e" stroke-width="1.2" marker-end="url(#chroot-build-workflow-github-light-arrow)"/>
+  <path d="M275,520 V550" fill="none" stroke="#59636e" stroke-width="1.2" marker-end="url(#chroot-build-workflow-github-light-arrow)"/>
+  <path d="M345,584 H543" fill="none" stroke="#0969da" stroke-width="1.2" marker-end="url(#chroot-build-workflow-github-light-arrow-link)"/>
+  <rect x="405.5" y="564" width="79" height="12" rx="2" fill="#ffffff"/>
+  <text x="445" y="573" fill="#59636e" font-size="8" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle" letter-spacing="0.06em">CREATESNAPSHOT</text>
+  <path d="M275,616 V646" fill="none" stroke="#59636e" stroke-width="1.2" marker-end="url(#chroot-build-workflow-github-light-arrow)"/>
+  <path d="M615,616 V742" fill="none" stroke="#59636e" stroke-width="1.2" marker-end="url(#chroot-build-workflow-github-light-arrow)"/>
+  <path d="M275,712 V752 Q275,760 267,760 H177" fill="none" stroke="#59636e" stroke-width="1.2" marker-end="url(#chroot-build-workflow-github-light-arrow)"/>
+  <path d="M175,792 H543" fill="none" stroke="#0969da" stroke-width="1.2" marker-end="url(#chroot-build-workflow-github-light-arrow-link)"/>
+  <rect x="322.0" y="772" width="74" height="12" rx="2" fill="#ffffff"/>
+  <text x="359" y="781" fill="#59636e" font-size="8" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle" letter-spacing="0.06em">REGISTERIMAGE</text>
+  <rect x="35" y="72" width="140" height="64" rx="6" fill="#ffffff"/>
+  <rect x="35" y="72" width="140" height="64" rx="6" fill="#ffffff" stroke="#d1d9e0" stroke-width="1"/>
+  <rect x="43" y="78" width="73" height="13" rx="7" fill="none" stroke="#59636e" stroke-opacity="0.6" stroke-width="0.8"/>
+  <text x="79.5" y="87.5" fill="#59636e" font-size="7" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle" letter-spacing="0.06em">WORKFLOW STEP</text>
+  <text x="105" y="110" fill="#1f2328" font-size="12" font-weight="600" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" text-anchor="middle">LaunchWorker</text>
+  <text x="105" y="126" fill="#59636e" font-size="9" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle">LaunchInstance</text>
+  <rect x="205" y="168" width="140" height="64" rx="6" fill="#ffffff"/>
+  <rect x="205" y="168" width="140" height="64" rx="6" fill="#ffffff" stroke="#d1d9e0" stroke-width="1"/>
+  <rect x="213" y="174" width="73" height="13" rx="7" fill="none" stroke="#59636e" stroke-opacity="0.6" stroke-width="0.8"/>
+  <text x="249.5" y="183.5" fill="#59636e" font-size="7" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle" letter-spacing="0.06em">WORKFLOW STEP</text>
+  <text x="275" y="206" fill="#1f2328" font-size="11" font-weight="600" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" text-anchor="middle">AttachTargetVolume</text>
+  <text x="275" y="222" fill="#59636e" font-size="9" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle">RunCommand</text>
+  <rect x="545" y="168" width="140" height="64" rx="6" fill="#ffffff"/>
+  <rect x="545" y="168" width="140" height="64" rx="6" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1"/>
+  <rect x="553" y="174" width="59" height="13" rx="7" fill="none" stroke="#59636e" stroke-opacity="0.6" stroke-width="0.8"/>
+  <text x="582.5" y="183.5" fill="#59636e" font-size="7" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle" letter-spacing="0.06em">EBS VOLUME</text>
+  <text x="615" y="206" fill="#1f2328" font-size="12" font-weight="600" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" text-anchor="middle">Target volume</text>
+  <text x="615" y="222" fill="#59636e" font-size="9" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle">from parent snapshot</text>
+  <rect x="205" y="264" width="140" height="64" rx="6" fill="#ffffff"/>
+  <rect x="205" y="264" width="140" height="64" rx="6" fill="#ffffff" stroke="#d1d9e0" stroke-width="1"/>
+  <rect x="213" y="270" width="73" height="13" rx="7" fill="none" stroke="#59636e" stroke-opacity="0.6" stroke-width="0.8"/>
+  <text x="249.5" y="279.5" fill="#59636e" font-size="7" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle" letter-spacing="0.06em">WORKFLOW STEP</text>
+  <text x="275" y="302" fill="#1f2328" font-size="12" font-weight="600" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" text-anchor="middle">PrepareChroot</text>
+  <text x="275" y="318" fill="#59636e" font-size="9" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle">RunCommand</text>
+  <rect x="375" y="264" width="140" height="64" rx="6" fill="#ffffff"/>
+  <rect x="375" y="264" width="140" height="64" rx="6" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1"/>
+  <rect x="383" y="270" width="45" height="13" rx="7" fill="none" stroke="#59636e" stroke-opacity="0.6" stroke-width="0.8"/>
+  <text x="405.5" y="279.5" fill="#59636e" font-size="7" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle" letter-spacing="0.06em">MOUNTED</text>
+  <text x="445" y="302" fill="#1f2328" font-size="12" font-weight="600" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" text-anchor="middle">Target volume</text>
+  <text x="445" y="318" fill="#59636e" font-size="9" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle">/mnt/chroot-target</text>
+  <rect x="35" y="360" width="140" height="64" rx="6" fill="#ffffff"/>
+  <rect x="35" y="360" width="140" height="64" rx="6" fill="#ffffff" stroke="#d1d9e0" stroke-width="1"/>
+  <rect x="43" y="366" width="73" height="13" rx="7" fill="none" stroke="#59636e" stroke-opacity="0.6" stroke-width="0.8"/>
+  <text x="79.5" y="375.5" fill="#59636e" font-size="7" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle" letter-spacing="0.06em">WORKFLOW STEP</text>
+  <text x="105" y="398" fill="#1f2328" font-size="12" font-weight="600" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" text-anchor="middle">ApplyComponents</text>
+  <text x="105" y="414" fill="#59636e" font-size="9" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle">ExecuteComponents</text>
+  <rect x="375" y="360" width="140" height="64" rx="6" fill="#ffffff"/>
+  <rect x="375" y="360" width="140" height="64" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+  <rect x="383" y="366" width="88" height="13" rx="7" fill="none" stroke="#0969da" stroke-opacity="0.6" stroke-width="0.8"/>
+  <text x="427.0" y="375.5" fill="#0969da" font-size="7" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle" letter-spacing="0.06em">AWSTOE COMPONENT</text>
+  <text x="445" y="398" fill="#1f2328" font-size="12" font-weight="600" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" text-anchor="middle">Your components</text>
+  <text x="445" y="414" fill="#59636e" font-size="9" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle">run-components-on-volume</text>
+  <rect x="205" y="456" width="140" height="64" rx="6" fill="#ffffff"/>
+  <rect x="205" y="456" width="140" height="64" rx="6" fill="#ffffff" stroke="#d1d9e0" stroke-width="1"/>
+  <rect x="213" y="462" width="73" height="13" rx="7" fill="none" stroke="#59636e" stroke-opacity="0.6" stroke-width="0.8"/>
+  <text x="249.5" y="471.5" fill="#59636e" font-size="7" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle" letter-spacing="0.06em">WORKFLOW STEP</text>
+  <text x="275" y="494" fill="#1f2328" font-size="12" font-weight="600" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" text-anchor="middle">SealTarget</text>
+  <text x="275" y="510" fill="#59636e" font-size="9" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle">RunCommand</text>
+  <rect x="205" y="552" width="140" height="64" rx="6" fill="#ffffff"/>
+  <rect x="205" y="552" width="140" height="64" rx="6" fill="#ffffff" stroke="#d1d9e0" stroke-width="1"/>
+  <rect x="213" y="558" width="73" height="13" rx="7" fill="none" stroke="#59636e" stroke-opacity="0.6" stroke-width="0.8"/>
+  <text x="249.5" y="567.5" fill="#59636e" font-size="7" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle" letter-spacing="0.06em">WORKFLOW STEP</text>
+  <text x="275" y="590" fill="#1f2328" font-size="12" font-weight="600" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" text-anchor="middle">SnapshotTarget</text>
+  <text x="275" y="606" fill="#59636e" font-size="9" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle">RunCommand</text>
+  <rect x="545" y="552" width="140" height="64" rx="6" fill="#ffffff"/>
+  <rect x="545" y="552" width="140" height="64" rx="6" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1"/>
+  <rect x="553" y="558" width="69" height="13" rx="7" fill="none" stroke="#59636e" stroke-opacity="0.6" stroke-width="0.8"/>
+  <text x="587.5" y="567.5" fill="#59636e" font-size="7" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle" letter-spacing="0.06em">EBS SNAPSHOT</text>
+  <text x="615" y="590" fill="#1f2328" font-size="12" font-weight="600" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" text-anchor="middle">Snapshot</text>
+  <text x="615" y="606" fill="#59636e" font-size="9" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle">ID printed as output</text>
+  <rect x="205" y="648" width="140" height="64" rx="6" fill="#ffffff"/>
+  <rect x="205" y="648" width="140" height="64" rx="6" fill="#ffffff" stroke="#d1d9e0" stroke-width="1"/>
+  <rect x="213" y="654" width="73" height="13" rx="7" fill="none" stroke="#59636e" stroke-opacity="0.6" stroke-width="0.8"/>
+  <text x="249.5" y="663.5" fill="#59636e" font-size="7" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle" letter-spacing="0.06em">WORKFLOW STEP</text>
+  <text x="275" y="686" fill="#1f2328" font-size="11" font-weight="600" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" text-anchor="middle">DeleteTargetVolume</text>
+  <text x="275" y="702" fill="#59636e" font-size="9" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle">RunCommand</text>
+  <rect x="35" y="744" width="140" height="64" rx="6" fill="#ffffff"/>
+  <rect x="35" y="744" width="140" height="64" rx="6" fill="#ffffff" stroke="#d1d9e0" stroke-width="1"/>
+  <rect x="43" y="750" width="73" height="13" rx="7" fill="none" stroke="#59636e" stroke-opacity="0.6" stroke-width="0.8"/>
+  <text x="79.5" y="759.5" fill="#59636e" font-size="7" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle" letter-spacing="0.06em">WORKFLOW STEP</text>
+  <text x="105" y="782" fill="#1f2328" font-size="12" font-weight="600" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" text-anchor="middle">BakeImage</text>
+  <text x="105" y="798" fill="#59636e" font-size="9" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle">RegisterImage</text>
+  <rect x="545" y="744" width="140" height="64" rx="6" fill="#ffffff"/>
+  <rect x="545" y="744" width="140" height="64" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+  <rect x="553" y="750" width="45" height="13" rx="7" fill="none" stroke="#0969da" stroke-opacity="0.6" stroke-width="0.8"/>
+  <text x="575.5" y="759.5" fill="#0969da" font-size="7" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle" letter-spacing="0.06em">EC2 AMI</text>
+  <text x="615" y="782" fill="#1f2328" font-size="12" font-weight="600" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" text-anchor="middle">Output AMI</text>
+  <text x="615" y="798" fill="#59636e" font-size="9" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle">ImageId output</text>
+  <text x="20" y="852" fill="#59636e" font-size="12" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif">Then TerminateWorker terminates the worker, and the managed test workflow boots the output AMI</text>
+  <text x="20" y="870" fill="#59636e" font-size="12" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif">for the first time. The recipe lists only run-components-on-volume and the test component.</text>
+  <line x1="20" y1="888" x2="700" y2="888" stroke="#d1d9e0" stroke-width="0.8"/>
+  <text x="20" y="912" fill="#59636e" font-size="8" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" letter-spacing="0.1em">BOXES</text>
+  <rect x="84" y="903" width="20" height="12" rx="2" fill="#ffffff" stroke="#d1d9e0" stroke-width="1"/>
+  <text x="112" y="912" fill="#59636e" font-size="9" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace">workflow step</text>
+  <rect x="220" y="903" width="20" height="12" rx="2" fill="#ddf4ff" stroke="#0969da" stroke-width="1"/>
+  <text x="248" y="912" fill="#59636e" font-size="9" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace">your components in, AMI out</text>
+  <rect x="440" y="903" width="20" height="12" rx="2" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1"/>
+  <text x="468" y="912" fill="#59636e" font-size="9" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace">EBS / EC2 resource</text>
+  <text x="20" y="938" fill="#59636e" font-size="8" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" letter-spacing="0.1em">ARROWS</text>
+  <line x1="84" y1="935" x2="104" y2="935" stroke="#59636e" stroke-width="1.2" marker-end="url(#chroot-build-workflow-github-light-arrow)"/>
+  <text x="112" y="938" fill="#59636e" font-size="9" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace">step order, SSM commands, mounts</text>
+  <line x1="384" y1="935" x2="404" y2="935" stroke="#0969da" stroke-width="1.2" marker-end="url(#chroot-build-workflow-github-light-arrow-link)"/>
+  <text x="412" y="938" fill="#59636e" font-size="9" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace">EC2 API call</text>
+</svg>
